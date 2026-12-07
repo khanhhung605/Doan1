@@ -1,97 +1,77 @@
 #include <Servo.h>
 
-// =========================================================================
-// 1. KHAI BÁO CHÂN KHỚP VỚI SƠ ĐỒ PROTEUS & PHẦN CỨNG THỰC TẾ (TV1)
-// =========================================================================
-// Động cơ bên TRÁI (Kênh A - OUT1, OUT2)
-const int ENA = 5;   // PWM tốc độ Trái
-const int IN1 = 7;
-const int IN2 = 8;
+// ==============================================================================
+// 1. CÔNG TẮC CHẾ ĐỘ & KHAI BÁO CHÂN THỰC TẾ
+// ==============================================================================
+const bool ENABLE_OBSTACLE = true;
 
-// Động cơ bên PHẢI (Kênh B - OUT3, OUT4)
-const int ENB = 6;   // PWM tốc độ Phải
-const int IN3 = 12;
-const int IN4 = 13;
+// Động cơ TB6612FNG
+const int PWMA = 5, AIN1 = 7, AIN2 = 8;    // Kênh A: Bánh Trái
+const int PWMB = 6, BIN1 = 12, BIN2 = 13;  // Kênh B: Bánh Phải
 
-// Servo 180 độ
-const int SERVO_PIN = 9;
+// Servo & Cảm biến siêu âm HC-SR04
+const int SERVO_PIN = 10;
+const int TRIG_PIN  = 3;
+const int ECHO_PIN  = 2;
+
+// Còi báo hiệu vật cản động (HIGH = kêu, LOW = tắt)
+const int BUZZER_PIN = 4;
+const int BUZZER_ON  = HIGH;
+const int BUZZER_OFF = LOW;
+
+// Thanh dò line 5 mắt (Trái -> Phải: A4 -> A0)
+const int LINE_PINS[5] = {A4, A3, A2, A1, A0};
+const int LINE_ACTIVE  = 0; // 0 = Gặp vạch đen
+
+// Góc quay an toàn của Servo
+const int SERVO_CENTER = 90;
+const int SERVO_RIGHT  = 45;   // Đổi từ 30 -> 45 độ để tránh kẹt cơ khí
+const int SERVO_LEFT   = 135;  // Đổi từ 150 -> 135 độ để tránh kẹt cơ khí
+
 Servo myServo;
 
-// Cảm biến siêu âm HC-SR04
-const int TRIG_PIN = 2;
-const int ECHO_PIN = 3;
+// ==============================================================================
+// 2. HÀM DRIVER ĐỘNG CƠ, CẢM BIẾN LINE & SIÊU ÂM CHỐNG TREO
+// ==============================================================================
+const int RIGHT_OFFSET = -5;
 
-// Còi báo hiệu vật cản động
-const int BUZZER_PIN = 4;
-
-// 5 mắt cảm biến dò line TCRT5000L (Trái -> Phải)
-const int LINE_PINS[5] = {A0, A1, A2, A3, A4};
-int lineVal[5] = {0, 0, 0, 0, 0};
-
-// =========================================================================
-// 2. CÁC HÀM DRIVER PHẦN CỨNG & LỌC NHIỄU CẢM BIẾN
-// =========================================================================
 void setMotor(int speedLeft, int speedRight) {
-  speedLeft = constrain(speedLeft, -255, 255);
-  speedRight = constrain(speedRight, -255, 255);
-
-  // Điều khiển động cơ bên Trái
-  if (speedLeft > 0) {
-    digitalWrite(IN1, HIGH);
-    digitalWrite(IN2, LOW);
-    analogWrite(ENA, speedLeft);
-  } else if (speedLeft < 0) {
-    digitalWrite(IN1, LOW);
-    digitalWrite(IN2, HIGH);
-    analogWrite(ENA, -speedLeft);
-  } else {
-    digitalWrite(IN1, LOW);
-    digitalWrite(IN2, LOW);
-    analogWrite(ENA, 0);
-  }
-
-  // Điều khiển động cơ bên Phải
   if (speedRight > 0) {
-    digitalWrite(IN3, HIGH);
-    digitalWrite(IN4, LOW);
-    analogWrite(ENB, speedRight);
-  } else if (speedRight < 0) {
-    digitalWrite(IN3, LOW);
-    digitalWrite(IN4, HIGH);
-    analogWrite(ENB, -speedRight);
+    speedRight = constrain(speedRight + RIGHT_OFFSET, 0, 255);
+  }
+
+  if (speedLeft >= 0) {
+    digitalWrite(AIN1, HIGH);
+    digitalWrite(AIN2, LOW);
+    analogWrite(PWMA, constrain(speedLeft, 0, 255));
   } else {
-    digitalWrite(IN3, LOW);
-    digitalWrite(IN4, LOW);
-    analogWrite(ENB, 0);
+    digitalWrite(AIN1, LOW);
+    digitalWrite(AIN2, HIGH);
+    analogWrite(PWMA, constrain(-speedLeft, 0, 255));
+  }
+
+  if (speedRight >= 0) {
+    digitalWrite(BIN1, HIGH);
+    digitalWrite(BIN2, LOW);
+    analogWrite(PWMB, constrain(speedRight, 0, 255));
+  } else {
+    digitalWrite(BIN1, LOW);
+    digitalWrite(BIN2, HIGH);
+    analogWrite(PWMB, constrain(-speedRight, 0, 255));
   }
 }
 
-void readLine() {
+void setBuzzer(bool active) {
+  digitalWrite(BUZZER_PIN, active ? BUZZER_ON : BUZZER_OFF);
+}
+
+bool hasLine() {
   for (int i = 0; i < 5; i++) {
-    lineVal[i] = digitalRead(LINE_PINS[i]); // 1: gặp vạch đen, 0: nền trắng
+    if (digitalRead(LINE_PINS[i]) == LINE_ACTIVE) return true;
   }
+  return false;
 }
 
-// Quy đổi 5 mắt dò line sang sai số PID (-100 đến +100; 999 khi mất line)
-int getLineError() {
-  const int weights[5] = {-100, -50, 0, 50, 100};
-  long weightedSum = 0;
-  int activeCount = 0;
-
-  for (int i = 0; i < 5; i++) {
-    if (lineVal[i] == 1) {
-      weightedSum += weights[i];
-      activeCount++;
-    }
-  }
-
-  if (activeCount == 0) {
-    return 999; // Mất line
-  }
-  return (int)(weightedSum / activeCount);
-}
-
-// Đo đơn lẻ 1 xung siêu âm với timeout 15ms (~250cm)
 int readSinglePing() {
   digitalWrite(TRIG_PIN, LOW);
   delayMicroseconds(2);
@@ -99,17 +79,24 @@ int readSinglePing() {
   delayMicroseconds(10);
   digitalWrite(TRIG_PIN, LOW);
 
-  long duration = pulseIn(ECHO_PIN, HIGH, 15000);
-  if (duration == 0) return 250;
+  long duration = pulseIn(ECHO_PIN, HIGH, 20000);
+  if (duration == 0) {
+    if (digitalRead(ECHO_PIN) == HIGH) {
+      pinMode(ECHO_PIN, OUTPUT);
+      digitalWrite(ECHO_PIN, LOW);
+      delayMicroseconds(10);
+      pinMode(ECHO_PIN, INPUT);
+    }
+    return 999;
+  }
   return (int)(duration * 0.034 / 2);
 }
 
-// Bộ lọc trung vị 3 mẫu giúp loại bỏ xung nhiễu đơn lẻ từ rung động động cơ
 int readDistance() {
   int a = readSinglePing();
-  delay(2);
+  delay(3);
   int b = readSinglePing();
-  delay(2);
+  delay(3);
   int c = readSinglePing();
 
   if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
@@ -117,244 +104,277 @@ int readDistance() {
   return c;
 }
 
-// =========================================================================
-// 3. MÁY TRẠNG THÁI HỮU HẠN FSM & BỘ ĐIỀU KHIỂN PID (TV2)
-// =========================================================================
+// ==============================================================================
+// 3. MÁY TRẠNG THÁI FSM (DÒ LINE PD + BÀI TOÁN 1 & 2)
+// ==============================================================================
+enum RobotState {
+  STATE_FOLLOW_LINE,
+  STATE_WAIT_DYNAMIC,
+  STATE_SCAN_STATIC,
+  STATE_EXIT_LINE,
+  STATE_WALL_FOLLOW,
+  STATE_REACQUIRE_LINE
+};
+
 class RobotFSM {
-  private:
-    enum State {
-      STATE_LINE_FOLLOW,
-      STATE_DYNAMIC_WAIT,
-      STATE_SCAN_STATIC,
-      STATE_EXIT_LINE,
-      STATE_WALL_FOLLOW,
-      STATE_REACQUIRE_LINE
-    };
+private:
+  // [A] Thông số dò line PD
+  const int BASE_SPEED = 125;
+  const float Kp = 42.0f;
+  const float Kd = 18.0f;
+  float lastError = 0.0f;
+  int lastDir = 0;
 
-    State currentState = STATE_LINE_FOLLOW;
-    unsigned long stateStartTime = 0;
-    unsigned long lastPidTime = 0;
+  // [B] Thông số Bài toán 1 & 2
+  const int OBSTACLE_DIST = 23;
+  const unsigned long WAIT_DYNAMIC_MS = 5000;
 
-    // Biến phục vụ quét và né vật cản tĩnh
-    int scanStep = 0;
-    int distLeft = 0;
-    int distRight = 0;
-    int avoidDir = -1; // -1: né sang Trái (hộp bên Phải), 1: né sang Phải (hộp bên Trái)
+  const int EXIT_TURN_PWM = 150;
+  const int TIME_TURN_90  = 400;
 
-    // Tham số PID & ngưỡng vận hành thực tế (có thể tinh chỉnh trên sa bàn)
-    float Kp = 1.4f;
-    float Ki = 0.0f;
-    float Kd = 0.5f;
-    int baseSpeed = 160;
+  const int DIST_WALL_TARGET = 15;
+  const int WALL_BASE_PWM    = 130;
+  const float WALL_KP        = 3.0f;
+  const int WALL_END_DIST    = 35;
+  const unsigned long WALL_MIN_MS = 400;
 
-    float integral = 0.0f;
-    float lastError = 0.0f;
+  const unsigned long CENTER_SERVO_MS = 500;  // Thời gian dừng xe trả Servo về 90°
+  const int REACQUIRE_OUTER_PWM = 155;
+  const int REACQUIRE_INNER_PWM = 85;
+  const unsigned long REACQUIRE_MIN_MS = 400;
 
-    const int DIST_SAFE = 20;                 // Ngưỡng phát hiện vật cản (cm)
-    const int DIST_WALL_TARGET = 15;          // Khoảng cách bám cạnh vật cản tĩnh (cm)
-    const unsigned long DYNAMIC_WAIT_MS = 5000; // Thời gian chờ vật cản động (5 giây)
-    const unsigned long PID_INTERVAL_MS = 20;   // Chu kỳ lấy mẫu PID (20ms)
+  unsigned long lastPidMillis = 0;
+  unsigned long lastScanMillis = 0;
+  unsigned long stateStartMillis = 0;
 
-  public:
-    void update() {
-      unsigned long now = millis();
+  int scanStep = 0;
+  int distRight = 0;
+  int distLeft = 0;
+  int avoidDirection = -1;
+  int sideServoAngle = SERVO_RIGHT;
+  int wallEndCount = 0;
 
-      switch (currentState) {
-        // -----------------------------------------------------------------
-        // TRẠNG THÁI 1: DÒ LINE PID & GIÁM SÁT VẬT CẢN PHÍA TRƯỚC
-        // -----------------------------------------------------------------
-        case STATE_LINE_FOLLOW: {
-          if (now - lastPidTime < PID_INTERVAL_MS) return;
-          lastPidTime = now;
+  void changeState(RobotState newState, unsigned long now, const char* msg) {
+    currentState = newState;
+    stateStartMillis = now;
+    Serial.print("[");
+    Serial.print(now);
+    Serial.print(" ms] -> ");
+    Serial.println(msg);
+  }
 
+  void runLinePD() {
+    const float weights[5] = {-4.0f, -2.0f, 0.0f, 2.0f, 4.0f};
+    float weightedSum = 0.0f;
+    int sum = 0;
+
+    for (int i = 0; i < 5; i++) {
+      if (digitalRead(LINE_PINS[i]) == LINE_ACTIVE) {
+        weightedSum += weights[i];
+        sum++;
+      }
+    }
+
+    if (sum == 0) {
+      if (lastDir == -1)     setMotor(-150, 165);
+      else if (lastDir == 1) setMotor(165, -150);
+      else                   setMotor(BASE_SPEED, BASE_SPEED);
+      return;
+    }
+
+    if (sum == 5) {
+      setMotor(BASE_SPEED, BASE_SPEED);
+      return;
+    }
+
+    float error = weightedSum / sum;
+    if (error < 0)      lastDir = -1;
+    else if (error > 0) lastDir = 1;
+
+    float correction = (Kp * error) + (Kd * (error - lastError));
+    lastError = error;
+
+    int speedLeft  = constrain((int)(BASE_SPEED + correction), -180, 220);
+    int speedRight = constrain((int)(BASE_SPEED - correction), -180, 220);
+    setMotor(speedLeft, speedRight);
+  }
+
+public:
+  RobotState currentState = STATE_FOLLOW_LINE;
+
+  void update() {
+    unsigned long now = millis();
+
+    switch (currentState) {
+      case STATE_FOLLOW_LINE: {
+        if (now - lastPidMillis >= 20) {
+          lastPidMillis = now;
+          runLinePD();
+        }
+
+        if (ENABLE_OBSTACLE && (now - lastScanMillis >= 80)) {
+          lastScanMillis = now;
           int frontDist = readDistance();
-          if (frontDist < DIST_SAFE) {
+          if (frontDist > 0 && frontDist <= OBSTACLE_DIST) {
             setMotor(0, 0);
-            digitalWrite(BUZZER_PIN, HIGH);
-            stateStartTime = now;
-            currentState = STATE_DYNAMIC_WAIT;
-            Serial.println("[FSM] Phat hien vat can -> Dung cho 5s (Vat can dong)");
+            setBuzzer(true);
+            changeState(STATE_WAIT_DYNAMIC, now, "VAT CAN DONG: Dung xe + Bat coi cho 5s");
+          }
+        }
+        break;
+      }
+
+      case STATE_WAIT_DYNAMIC: {
+        setMotor(0, 0);
+
+        if (now - lastScanMillis >= 200) {
+          lastScanMillis = now;
+          int frontDist = readDistance();
+
+          if (frontDist >= OBSTACLE_DIST + 5) {
+            setBuzzer(false);
+            lastError = 0.0f;
+            changeState(STATE_FOLLOW_LINE, now, "Vat can da roi di -> Tat coi, tiep tuc do line");
+            return;
+          }
+        }
+
+        if (now - stateStartMillis >= WAIT_DYNAMIC_MS) {
+          setBuzzer(false);
+          scanStep = 0;
+          myServo.write(SERVO_RIGHT);
+          changeState(STATE_SCAN_STATIC, now, "Het 5s -> Chuyen sang Bai toan 2: Quet hai ben");
+        }
+        break;
+      }
+
+      case STATE_SCAN_STATIC: {
+        setMotor(0, 0);
+
+        if (scanStep == 0 && (now - stateStartMillis >= 400)) {
+          distRight = readDistance();
+          myServo.write(SERVO_LEFT);
+          scanStep = 1;
+          stateStartMillis = now;
+        } else if (scanStep == 1 && (now - stateStartMillis >= 400)) {
+          distLeft = readDistance();
+
+          if (distLeft >= distRight) {
+            avoidDirection = -1;
+            sideServoAngle = SERVO_RIGHT;
+            changeState(STATE_EXIT_LINE, now, "Chon re TRAI ne vat can tinh");
+          } else {
+            avoidDirection = 1;
+            sideServoAngle = SERVO_LEFT;
+            changeState(STATE_EXIT_LINE, now, "Chon re PHAI ne vat can tinh");
+          }
+        }
+        break;
+      }
+
+      case STATE_EXIT_LINE: {
+        if (now - stateStartMillis < (unsigned long)TIME_TURN_90) {
+          if (avoidDirection == -1) setMotor(-EXIT_TURN_PWM, EXIT_TURN_PWM);
+          else                      setMotor(EXIT_TURN_PWM, -EXIT_TURN_PWM);
+        } else if (now - stateStartMillis < (unsigned long)(TIME_TURN_90 + 300)) {
+          setMotor(0, 0);
+          myServo.write(sideServoAngle);
+        } else {
+          wallEndCount = 0;
+          changeState(STATE_WALL_FOLLOW, now, "Bat dau bam song song canh vat can");
+        }
+        break;
+      }
+
+      case STATE_WALL_FOLLOW: {
+        if (now - lastScanMillis >= 50) {
+          lastScanMillis = now;
+          int sideDist = readDistance();
+
+          // Khi vượt qua mép hộp (> 35cm), giữ xe chạy thẳng để đếm đủ 3 mẫu, không bẻ lái ôm góc hộp
+          if ((now - stateStartMillis >= WALL_MIN_MS) && (sideDist > WALL_END_DIST)) {
+            wallEndCount++;
+            setMotor(WALL_BASE_PWM, WALL_BASE_PWM);
+
+            if (wallEndCount >= 3) {
+              setMotor(0, 0);
+              // Khởi động lại xung PWM để nhả treo IC Servo trước khi quay về 90°
+              myServo.detach();
+              delay(20);
+              myServo.attach(SERVO_PIN);
+              myServo.write(SERVO_CENTER);
+              changeState(STATE_REACQUIRE_LINE, now, "Het chieu dai hop -> Tra Servo 90 do & bat lai line");
+            }
             return;
           }
 
-          readLine();
-          int error = getLineError();
+          wallEndCount = 0;
+          int wallError = sideDist - DIST_WALL_TARGET;
+          int adjust = constrain((int)(wallError * WALL_KP), -45, 45);
 
-          if (error == 999) {
-            // Mất line: chạy thẳng tốc độ thấp để tìm lại vạch
-            setMotor(80, 80);
+          if (avoidDirection == -1) {
+            setMotor(WALL_BASE_PWM + adjust, WALL_BASE_PWM - adjust);
           } else {
-            integral = constrain(integral + error, -500.0f, 500.0f);
-            float derivative = error - lastError;
-            float correction = Kp * error + Ki * integral + Kd * derivative;
-            lastError = error;
-
-            int leftSpeed = constrain((int)(baseSpeed + correction), -255, 255);
-            int rightSpeed = constrain((int)(baseSpeed - correction), -255, 255);
-            setMotor(leftSpeed, rightSpeed);
+            setMotor(WALL_BASE_PWM - adjust, WALL_BASE_PWM + adjust);
           }
-          break;
+        }
+        break;
+      }
+
+      case STATE_REACQUIRE_LINE: {
+        // Pha 1 (500ms đầu): Giữ xe đứng yên để Servo đủ dòng quay dứt khoát về 90°
+        if (now - stateStartMillis < CENTER_SERVO_MS) {
+          setMotor(0, 0);
+          return;
+        }
+        // Pha 2: Ôm vòng cung quay lại vạch đen
+        if (avoidDirection == -1) {
+          setMotor(REACQUIRE_OUTER_PWM, REACQUIRE_INNER_PWM);
+        } else {
+          setMotor(REACQUIRE_INNER_PWM, REACQUIRE_OUTER_PWM);
         }
 
-        // -----------------------------------------------------------------
-        // TRẠNG THÁI 2: CHỜ VẬT CẢN ĐỘNG TRONG 5 GIÂY
-        // -----------------------------------------------------------------
-        case STATE_DYNAMIC_WAIT: {
-          if (now - lastPidTime < 50) return;
-          lastPidTime = now;
-
-          int frontDist = readDistance();
-          if (frontDist >= DIST_SAFE) {
-            digitalWrite(BUZZER_PIN, LOW);
-            integral = 0.0f;
+        if (now - stateStartMillis >= (CENTER_SERVO_MS + REACQUIRE_MIN_MS)) {
+          if (hasLine()) {
             lastError = 0.0f;
-            currentState = STATE_LINE_FOLLOW;
-            Serial.println("[FSM] Vat can da roi di -> Tiep tuc bam line");
-          } else if (now - stateStartTime >= DYNAMIC_WAIT_MS) {
-            digitalWrite(BUZZER_PIN, LOW);
-            scanStep = 0;
-            stateStartTime = now;
-            currentState = STATE_SCAN_STATIC;
-            Serial.println("[FSM] Qua 5s -> Chuyen sang quet ne vat can tinh");
+            lastDir = -avoidDirection;
+            lastScanMillis = now;
+            changeState(STATE_FOLLOW_LINE, now, "Da bat lai line -> Tiep tuc do line PD");
           }
-          break;
         }
-
-        // -----------------------------------------------------------------
-        // TRẠNG THÁI 3: QUÉT HAI BÊN TÌM HƯỚNG THOÁNG NÉ VẬT CẢN TĨNH
-        // -----------------------------------------------------------------
-        case STATE_SCAN_STATIC: {
-          if (scanStep == 0) {
-            myServo.write(0); // Quay cảm biến sang phải
-            stateStartTime = now;
-            scanStep = 1;
-          } else if (scanStep == 1 && now - stateStartTime >= 400) {
-            distRight = readDistance();
-            myServo.write(180); // Quay cảm biến sang trái
-            stateStartTime = now;
-            scanStep = 2;
-          } else if (scanStep == 2 && now - stateStartTime >= 400) {
-            distLeft = readDistance();
-
-            if (distLeft >= distRight) {
-              avoidDir = -1;      // Rẽ trái né hộp -> đặt Servo nhìn sang phải (0 độ) bám hộp
-              myServo.write(0);
-              Serial.println("[FSM] Chon huong ne ben TRAI");
-            } else {
-              avoidDir = 1;       // Rẽ phải né hộp -> đặt Servo nhìn sang trái (180 độ) bám hộp
-              myServo.write(180);
-              Serial.println("[FSM] Chon huong ne ben PHAI");
-            }
-
-            stateStartTime = now;
-            currentState = STATE_EXIT_LINE;
-          }
-          break;
-        }
-
-        // -----------------------------------------------------------------
-        // TRẠNG THÁI 4: XOAY GÓC RỜI KHỎI LINE ĐỂ TRÁNH VẬT CẢN
-        // -----------------------------------------------------------------
-        case STATE_EXIT_LINE: {
-          if (avoidDir == -1) {
-            setMotor(-130, 130); // Xoay trái tại chỗ
-          } else {
-            setMotor(130, -130); // Xoay phải tại chỗ
-          }
-
-          if (now - stateStartTime >= 500) {
-            stateStartTime = now;
-            currentState = STATE_WALL_FOLLOW;
-            Serial.println("[FSM] Bat dau bam canh vat can tinh");
-          }
-          break;
-        }
-
-        // -----------------------------------------------------------------
-        // TRẠNG THÁI 5: CHẠY SONG SONG BÁM CẠNH VẬT CẢN TĨNH
-        // -----------------------------------------------------------------
-        case STATE_WALL_FOLLOW: {
-          if (now - lastPidTime < PID_INTERVAL_MS) return;
-          lastPidTime = now;
-
-          int sideDist = readDistance();
-          if (sideDist > 35) {
-            // Đã vượt qua chiều dài hộp -> đưa Servo về thẳng và ôm vòng cung tìm line
-            myServo.write(90);
-            stateStartTime = now;
-            currentState = STATE_REACQUIRE_LINE;
-            Serial.println("[FSM] Het chieu dai vat can -> Om vong cung bat lai line");
-          } else {
-            int wallError = sideDist - DIST_WALL_TARGET;
-            int adjust = constrain((int)(wallError * 3.0f), -50, 50);
-
-            if (avoidDir == -1) {
-              setMotor(130 + adjust, 130 - adjust);
-            } else {
-              setMotor(130 - adjust, 130 + adjust);
-            }
-          }
-          break;
-        }
-
-        // -----------------------------------------------------------------
-        // TRẠNG THÁI 6: ÔM VÒNG CUNG BẮT LẠI VẠCH LINE PHÍA SAU VẬT CẢN
-        // -----------------------------------------------------------------
-        case STATE_REACQUIRE_LINE: {
-          if (avoidDir == -1) {
-            setMotor(160, 90); // Vòng cung rẽ phải quay lại line
-          } else {
-            setMotor(90, 160); // Vòng cung rẽ trái quay lại line
-          }
-
-          // Chờ tối thiểu 400ms để vượt qua vùng đầu hộp trước khi dò lại vạch
-          if (now - stateStartTime >= 400) {
-            readLine();
-            if (getLineError() != 999) {
-              integral = 0.0f;
-              lastError = 0.0f;
-              myServo.write(90);
-              currentState = STATE_LINE_FOLLOW;
-              Serial.println("[FSM] Da bat lai line -> Tiep tuc hanh trinh");
-            }
-          }
-          break;
-        }
+        break;
       }
     }
+  }
 };
 
 RobotFSM robot;
 
-// =========================================================================
-// 4. KHỞI TẠO & VÒNG LẶP CHÍNH
-// =========================================================================
+// ==============================================================================
+// 4. SETUP & LOOP
+// ==============================================================================
 void setup() {
   Serial.begin(9600);
 
-  pinMode(ENA, OUTPUT);
-  pinMode(IN1, OUTPUT);
-  pinMode(IN2, OUTPUT);
-  pinMode(ENB, OUTPUT);
-  pinMode(IN3, OUTPUT);
-  pinMode(IN4, OUTPUT);
+  pinMode(PWMA, OUTPUT); pinMode(AIN1, OUTPUT); pinMode(AIN2, OUTPUT);
+  pinMode(PWMB, OUTPUT); pinMode(BIN1, OUTPUT); pinMode(BIN2, OUTPUT);
 
   pinMode(TRIG_PIN, OUTPUT);
   pinMode(ECHO_PIN, INPUT);
+
   pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(BUZZER_PIN, LOW);
+  setBuzzer(false);
 
   for (int i = 0; i < 5; i++) {
     pinMode(LINE_PINS[i], INPUT);
   }
 
-  // Khởi động Servo ở góc nhìn thẳng (90 độ)
   myServo.attach(SERVO_PIN);
-  myServo.write(90);
+  myServo.write(SERVO_CENTER);
   setMotor(0, 0);
-  delay(500);
+  delay(1500);
 
-  Serial.println("=== KHOI DONG HE THONG ROBOT DO LINE & NE VAT CAN ===");
+  Serial.println("=== KHOI DONG ROBOT (DO LINE PD + BAI TOAN 1 & 2) ===");
 }
 
 void loop() {
